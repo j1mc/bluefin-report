@@ -62,29 +62,21 @@ const (
 	IssuePending   Stage = "IssuePending"
 	IssueCreated   Stage = "IssueCreated" // issue exists; kind/area labels not yet ensured
 	LabelsDone     Stage = "LabelsDone"   // labels ensured; report not yet attached
-	GistPending    Stage = "GistPending"  // artifacts refused: fallback secret gist not yet created
-	GistCreated    Stage = "GistCreated"  // fallback gist exists; its link comment not yet posted
+	GistPending    Stage = "GistPending"  // report public gist not yet created
+	GistCreated    Stage = "GistCreated"  // report public gist exists; its link comment not yet posted
 	Published      Stage = "Published"
-	ShotsPending   Stage = "ShotsPending"   // NewIssue, artifacts refused: report done; screenshots comment not yet confirmed
-	CommentPending Stage = "CommentPending" // Confirm/Update: report attached; comment not yet confirmed
+	ShotsPending   Stage = "ShotsPending"   // NewIssue (no attachment): screenshots comment not yet confirmed
+	CommentPending Stage = "CommentPending" // Confirm/Update: report gist done; comment not yet confirmed
 	Uncertain      Stage = "Uncertain"
 	Unfinished     Stage = "Unfinished" // saved while writing; never published until the user reviews it again
 )
 
-// artifactName gives each addition to an existing issue its own report artifact.
+// artifactName gives each addition to an existing issue its own report filename.
 func artifactName(d Draft) string {
 	if d.Mode == Confirm || d.Mode == Update {
 		return "systemd-report-" + d.ReportID + ".json"
 	}
 	return "systemd-report.json"
-}
-
-// shotsArtifactName names the Markdown artifact that holds the uploaded screenshots.
-func shotsArtifactName(d Draft) string {
-	if d.Mode == Confirm || d.Mode == Update {
-		return "screenshots-" + d.ReportID + ".md"
-	}
-	return "screenshots.md"
 }
 
 // Saved is the on-disk state of one draft.
@@ -96,8 +88,6 @@ type Saved struct {
 	GistURL   string
 	IssueURL  string
 	StartedAt time.Time
-	// ShotsArtifact is set once the screenshots artifact exists; otherwise they go in a comment.
-	ShotsArtifact bool `json:",omitempty"`
 	// Digest covers the reviewed draft (screenshot bytes included); Resume refuses a draft edited on disk.
 	// Empty for drafts saved before it existed, which are trusted.
 	Digest string `json:",omitempty"`
@@ -204,7 +194,7 @@ func ParseIssueRef(repo, ref string) (int, error) {
 func issueBody(d Draft) string {
 	body := d.Body
 	if d.Attachment != nil {
-		body += "\n\nFull report: `" + artifactName(d) + "`, attached to this issue (or linked in a comment below)"
+		body += "\n\nFull report: `" + artifactName(d) + "`, linked in a comment below"
 	}
 	body += "\n\n<!-- bluefin-report-id: " + d.ReportID + " -->"
 	if d.Queue != "" {
@@ -339,7 +329,7 @@ func Resume(ctx context.Context, gh Exec, stateDir, reportID string) (Result, er
 		return Result{}, ErrNotSignedIn
 	}
 	// Interrupted writes, and drafts from older versions that hold no issue yet, are resolved by lookup.
-	if s.Stage == Uncertain || s.Stage == GistPending || s.Stage != Reviewed && s.IssueURL == "" {
+	if s.Stage == Uncertain || s.Stage == GistPending || (s.Stage != Reviewed && s.IssueURL == "") {
 		// An uncertain write was started under a specific account. If gh is now signed in as someone
 		// else, an account-scoped lookup would miss the original write and resume would duplicate it,
 		// so stop with guidance instead of performing another remote write. Drafts saved before the
