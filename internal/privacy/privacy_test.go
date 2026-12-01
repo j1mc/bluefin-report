@@ -384,12 +384,28 @@ func TestBuildRedactsMixedAddressesAndPreservesBacktrace(t *testing.T) {
 }
 
 func TestAddressesRedactsEveryAddressInAToken(t *testing.T) {
-	r := redactor{removed: map[string]int{}}
-	if got, want := r.addresses("192.0.2.1:192.0.2.2"), "[ipv4]:[ipv4]"; got != want {
-		t.Errorf("addresses = %q, want %q", got, want)
-	}
-	if r.removed["IPv4 address"] != 2 {
-		t.Errorf("removed = %v, want IPv4 address: 2", r.removed)
+	for _, tt := range []struct {
+		input, want string
+		ipv4, ipv6  int
+	}{
+		{"192.0.2.1:192.0.2.2", "[ipv4]:[ipv4]", 2, 0},
+		{"192.0.2.1:192.0.2.2:192.0.2.3", "[ipv4]:[ipv4]:[ipv4]", 3, 0},
+		{"192.0.2.1:443:192.0.2.2:80", "[ipv4]:443:[ipv4]:80", 2, 0},
+		{"192.0.2.7:8080:80", "[ipv4]:8080:80", 1, 0},
+		{"ip:192.0.2.7:8080:80", "ip:[ipv4]:8080:80", 1, 0},
+		{"node:192.0.2.7:8080:80", "node:[ipv4]:8080:80", 1, 0},
+		{"192.0.2.1:2001:db8::7", "[ipv4]:[ipv6]", 1, 1},
+		{"x192.0.2.7:8080:80", "x192.0.2.7:8080:80", 0, 0},
+	} {
+		t.Run(tt.input, func(t *testing.T) {
+			r := redactor{removed: map[string]int{}}
+			if got := r.addresses(tt.input); got != tt.want {
+				t.Errorf("addresses = %q, want %q", got, tt.want)
+			}
+			if r.removed["IPv4 address"] != tt.ipv4 || r.removed["IPv6 address"] != tt.ipv6 {
+				t.Errorf("removed = %v, want IPv4 address: %d, IPv6 address: %d", r.removed, tt.ipv4, tt.ipv6)
+			}
+		})
 	}
 }
 

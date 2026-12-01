@@ -406,12 +406,11 @@ func parseAddress(tok string) (string, net.IP) {
 			return candidate, ip
 		}
 	}
-	// Bare IPv4 endpoints need their port split off, not trimmed away.
+	// Bare IPv4 may be followed by a port, a port mapping, or another address.
 	// Unbracketed IPv6 is parsed above as a complete address.
-	if host, _, err := net.SplitHostPort(strings.Trim(tok, ".:")); err == nil {
-		if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
-			return host, ip
-		}
+	host, _, _ := strings.Cut(strings.Trim(tok, ".:"), ":")
+	if ip := net.ParseIP(host); ip != nil {
+		return host, ip
 	}
 	return "", nil
 }
