@@ -211,13 +211,10 @@ func run(ctx context.Context, gh Exec, dir string, s *Saved) (Result, error) {
 		return r, fmt.Errorf("issue filed at %s, but %s failed (retry to finish): %w", s.IssueURL, what, err)
 	}
 	final := Published
-	if len(d.Screenshots) > 0 && d.Mode == NewIssue && d.Attachment == nil {
-		final = ShotsPending
-	}
 	if d.Mode == Confirm || d.Mode == Update {
 		final = CommentPending
 	}
-	freshShots := false // ShotsPending reached in this run: no comment can exist yet
+	freshComment := false // CommentPending reached in this run: no comment can exist yet
 	if s.Stage == IssueCreated {
 		if !fresh && usesProw {
 			out, errb, err := gh(ctx, nil, "issue", "view", n, "-R", d.Repo, "--json", "labels", "--jq", "[.labels[].name]|join(\",\")")
@@ -258,7 +255,7 @@ func run(ctx context.Context, gh Exec, dir string, s *Saved) (Result, error) {
 		if d.Attachment != nil {
 			s.Stage = GistPending
 		} else {
-			s.Stage, freshShots = final, true
+			s.Stage, freshComment = final, true
 		}
 		if err := save(dir, s); err != nil {
 			return r, err
@@ -288,34 +285,11 @@ func run(ctx context.Context, gh Exec, dir string, s *Saved) (Result, error) {
 			posted = strings.TrimSpace(string(out)) != ""
 		}
 		if !posted && d.Mode == NewIssue {
-			args := append([]string{"issue", "comment", "--repo", d.Repo, "--body-file", "-"}, attachArgs(d.Screenshots)...)
-			if _, errb, err := gh(ctx, []byte("Full report: "+s.GistURL+"\n"+marker), append(args, "--", n)...); err != nil {
+			if _, errb, err := gh(ctx, []byte("Full report: "+s.GistURL+"\n"+marker), "issue", "comment", "--repo", d.Repo, "--body-file", "-", "--", n); err != nil {
 				return warn("linking the report", err, errb)
 			}
 		}
-		s.Stage, freshShots = final, true
-		if err := save(dir, s); err != nil {
-			return r, err
-		}
-	}
-	if s.Stage == ShotsPending {
-		marker := "<!-- bluefin-report-screenshots: " + s.ReportID + " -->"
-		posted := false
-		if !freshShots {
-			out, errb, err := gh(ctx, nil, "api", "--paginate", fmt.Sprintf("repos/%s/issues/%s/comments?per_page=100", d.Repo, n),
-				"--jq", fmt.Sprintf(`.[] | select(.body // "" | contains(%q)) | .id`, marker))
-			if err != nil {
-				return warn("reading comments", err, errb)
-			}
-			posted = strings.TrimSpace(string(out)) != ""
-		}
-		if !posted {
-			args := append([]string{"issue", "comment", "--repo", d.Repo, "--body-file", "-"}, attachArgs(d.Screenshots)...)
-			if _, errb, err := gh(ctx, []byte("Screenshots\n"+marker), append(args, "--", n)...); err != nil {
-				return warn("uploading screenshots", err, errb)
-			}
-		}
-		s.Stage = Published
+		s.Stage, freshComment = final, true
 		if err := save(dir, s); err != nil {
 			return r, err
 		}
@@ -323,7 +297,7 @@ func run(ctx context.Context, gh Exec, dir string, s *Saved) (Result, error) {
 	if s.Stage == CommentPending {
 		marker := "<!-- bluefin-report-id: " + s.ReportID + " -->"
 		posted := false
-		if !freshShots {
+		if !freshComment {
 			out, errb, err := gh(ctx, nil, "api", "--paginate", fmt.Sprintf("repos/%s/issues/%s/comments?per_page=100", d.Repo, n),
 				"--jq", fmt.Sprintf(`.[] | select(.body // "" | contains(%q)) | .id`, marker))
 			if err != nil {
@@ -341,8 +315,7 @@ func run(ctx context.Context, gh Exec, dir string, s *Saved) (Result, error) {
 				kind = "update"
 			}
 			body += "\n\n" + marker + "\n<!-- bluefin-report-" + kind + " -->"
-			args := append([]string{"issue", "comment", "--repo", d.Repo, "--body-file", "-"}, attachArgs(d.Screenshots)...)
-			if _, errb, err := gh(ctx, []byte(body), append(args, "--", n)...); err != nil {
+			if _, errb, err := gh(ctx, []byte(body), "issue", "comment", "--repo", d.Repo, "--body-file", "-", "--", n); err != nil {
 				return warn("commenting", err, errb)
 			}
 		}

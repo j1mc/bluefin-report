@@ -6,9 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
-	"image/jpeg"
-	"image/png"
 	"os"
 	"path/filepath"
 	"slices"
@@ -221,129 +218,6 @@ func TestSubmitRejectsChangedDraftOnRetry(t *testing.T) {
 				t.Fatal("unchanged retry failed", r, err, f.calls)
 			}
 		})
-	}
-}
-
-func TestSubmitRejectsChangedScreenshotsOnRetry(t *testing.T) {
-	for _, mode := range []Mode{NewIssue, Confirm} {
-		for _, name := range []string{"added", "removed", "reordered", "renamed", "replaced", "edited in place"} {
-			t.Run(fmt.Sprintf("%d/%s", mode, name), func(t *testing.T) {
-				f, dir := newFake(), t.TempDir()
-				d := draft
-				d.ReportID, d.Mode, d.IssueRef = NewReportID(), mode, "3"
-				d.Screenshots = shots(t, 2, ".png", 10)
-				f.fail["issue comment"] = true
-				if _, err := Submit(context.Background(), f.exec, dir, d); err == nil {
-					t.Fatal("want comment failure after the issue is known")
-				}
-				path := filepath.Join(dir, d.ReportID, "state.json")
-				before, err := os.ReadFile(path)
-				if err != nil {
-					t.Fatal(err)
-				}
-				changed := d
-				changed.Screenshots = slices.Clone(d.Screenshots)
-				switch name {
-				case "added":
-					changed.Screenshots = append(changed.Screenshots, shots(t, 1, ".png", 10)...)
-				case "removed":
-					changed.Screenshots = changed.Screenshots[:1]
-				case "reordered":
-					slices.Reverse(changed.Screenshots)
-				case "renamed":
-					data, err := os.ReadFile(changed.Screenshots[0])
-					if err != nil {
-						t.Fatal(err)
-					}
-					changed.Screenshots[0] = filepath.Join(t.TempDir(), "renamed.png")
-					if err := os.WriteFile(changed.Screenshots[0], data, 0o600); err != nil {
-						t.Fatal(err)
-					}
-				case "replaced", "edited in place":
-					if name == "replaced" {
-						changed.Screenshots[0] = filepath.Join(t.TempDir(), "s.png")
-					}
-					var b bytes.Buffer
-					img := image.NewGray(image.Rect(0, 0, 2, 2))
-					if err := png.Encode(&b, img); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(changed.Screenshots[0], b.Bytes(), 0o600); err != nil {
-						t.Fatal(err)
-					}
-				}
-				calls := len(f.calls)
-				if _, err := Submit(context.Background(), f.exec, dir, changed); err == nil {
-					t.Fatal("changed screenshots must not publish the saved payload")
-				}
-				if len(f.calls) != calls {
-					t.Fatal("changed retry caused remote work", f.calls[calls:])
-				}
-				after, err := os.ReadFile(path)
-				if err != nil || !bytes.Equal(before, after) {
-					t.Fatal("changed retry modified saved state", err)
-				}
-				// Explicit Resume still uses the original, private draft copies.
-				f.fail["issue comment"] = false
-				if _, err := Resume(context.Background(), f.exec, dir, d.ReportID); err != nil {
-					t.Fatal("explicit resume failed", err, f.calls)
-				}
-				wantComments := 2 // 1 failed + 1 resumed
-				shotUploads := 0
-				for _, c := range f.calls {
-					if strings.HasPrefix(c, "issue comment") && strings.Contains(c, "--attach") {
-						shotUploads++
-					}
-				}
-				if f.count("issue artifact") != 0 || f.count("gist create") != 1 || f.count("issue comment") != wantComments || shotUploads != 2 {
-					t.Fatal("resume duplicated or lost report/screenshot uploads", f.calls)
-				}
-				if p, err := Pending(dir); err != nil || len(p) != 0 {
-					t.Fatal("resume did not publish", p, err)
-				}
-			})
-		}
-	}
-}
-
-func TestSubmitRetriesUnchangedScreenshots(t *testing.T) {
-	for _, ext := range []string{".png", ".jpg", ".gif"} {
-		for _, savedPaths := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/saved=%t", ext, savedPaths), func(t *testing.T) {
-				f, dir := newFake(), t.TempDir()
-				d := draft
-				d.ReportID = NewReportID()
-				// Equal basenames exercise the same collision handling on retry.
-				d.Screenshots = append(shots(t, 1, ext, 10), shots(t, 1, ext, 10)...)
-				f.fail["issue comment"] = true
-				if _, err := Submit(context.Background(), f.exec, dir, d); err == nil {
-					t.Fatal("want comment failure")
-				}
-				if savedPaths {
-					s, err := load(filepath.Join(dir, d.ReportID, "state.json"))
-					if err != nil {
-						t.Fatal(err)
-					}
-					d = s.Draft
-				}
-				f.fail["issue comment"] = false
-				r, err := Submit(context.Background(), f.exec, dir, d)
-				if err != nil || r.IssueURL == "" || f.count(create) != 1 || f.count("gist create") != 1 ||
-					f.count("issue comment --repo projectbluefin/dakota --body-file - --attach") != 2 {
-					t.Fatal("unchanged retry failed", r, err, f.calls)
-				}
-				// Published retries need neither originals nor the deleted draft copies.
-				for _, p := range d.Screenshots {
-					if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-						t.Fatal(err)
-					}
-				}
-				calls := len(f.calls)
-				if again, err := Submit(context.Background(), f.exec, dir, d); err != nil || again != r || len(f.calls) != calls {
-					t.Fatal("published retry was not idempotent", again, err, f.calls[calls:])
-				}
-			})
-		}
 	}
 }
 
@@ -910,112 +784,24 @@ func TestAccountLookupFailureFailsClosed(t *testing.T) {
 	}
 }
 
-func shots(t *testing.T, n int, ext string, size int) []string {
-	src := t.TempDir()
-	var ps []string
-	for i := range n {
-		p := filepath.Join(src, strings.Repeat("s", i+1)+ext)
-		var b bytes.Buffer // a real image: Submit re-encodes screenshots
-		img := image.NewGray(image.Rect(0, 0, 1, 1))
-		if ext == ".jpg" {
-			jpeg.Encode(&b, img, nil)
-		} else {
-			png.Encode(&b, img)
-		}
-		if err := os.WriteFile(p, append(b.Bytes(), make([]byte, max(0, size-b.Len()))...), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		ps = append(ps, p)
-	}
-	return ps
-}
-
-func TestScreenshots(t *testing.T) {
+func TestResumeRefusesDraftEditedOnDisk(t *testing.T) {
 	f, dir := newFake(), t.TempDir()
 	d := draft
 	d.ReportID = NewReportID()
-	d.Screenshots = shots(t, 2, ".png", 10)
-	if _, err := Submit(context.Background(), f.exec, dir, d); err != nil {
-		t.Fatal(err)
-	}
-	copied := filepath.Join(dir, d.ReportID, "screenshots")
-	want := "issue comment --repo projectbluefin/dakota --body-file - --attach " + filepath.Join(copied, "s.png") + " --attach " + filepath.Join(copied, "ss.png") + " -- 7"
-	marker := "<!-- bluefin-report-id: " + d.ReportID + " -->"
-	if f.count(want) != 1 || f.in(want) != "Full report: https://gist.github.com/abc\n"+marker || f.count("issue artifact") != 0 || f.count("issue comment") != 1 {
-		t.Fatal(f.calls)
-	}
-	if _, err := os.Stat(copied); !os.IsNotExist(err) {
-		t.Fatal("copied screenshots not removed when Published", err)
-	}
-
-	// Screenshots only (no attachment): posted in a dedicated screenshot comment.
+	f.fail["issue comment"] = true // leave an unfinished draft
+	Submit(context.Background(), f.exec, dir, d)
+	state := filepath.Join(dir, d.ReportID, "state.json")
+	s, _ := load(state)
+	s.Draft.Body += " edited"
+	b, _ := json.Marshal(s)
+	os.WriteFile(state, b, 0o600)
+	before, _ := os.ReadFile(state)
 	f = newFake()
-	d.ReportID, d.Attachment, d.Screenshots = NewReportID(), nil, shots(t, 1, ".png", 10)
-	if _, err := Submit(context.Background(), f.exec, dir, d); err != nil || f.count("issue comment --repo projectbluefin/dakota --body-file - --attach") != 1 ||
-		f.count("gist") != 0 || f.count("issue artifact") != 0 {
-		t.Fatal(err, f.calls)
+	if _, err := Resume(context.Background(), f.exec, dir, d.ReportID); !errors.Is(err, ErrDraftChanged) || len(f.calls) != 0 {
+		t.Fatalf("err=%v calls=%v", err, f.calls)
 	}
-
-	f = newFake()
-	d.ReportID, d.Attachment, d.Screenshots = NewReportID(), []byte("{}"), nil
-	if _, err := Submit(context.Background(), f.exec, dir, d); err != nil || f.count("issue comment") != 1 || f.count("issue artifact") != 0 {
-		t.Fatal(err, f.calls)
-	}
-}
-
-// A screenshots comment that already exists (crash after comment) is found by marker, not uploaded again.
-func TestScreenshotsResume(t *testing.T) {
-	f, dir := newFake(), t.TempDir()
-	d := draft
-	d.ReportID, d.Attachment = NewReportID(), nil
-	d.Screenshots = shots(t, 1, ".gif", 10)
-	f.fail["issue comment"] = true
-	if _, err := Submit(context.Background(), f.exec, dir, d); err == nil {
-		t.Fatal("want warning")
-	}
-	s, _ := load(filepath.Join(dir, d.ReportID, "state.json"))
-	if s.Stage != ShotsPending {
-		t.Fatal(s.Stage)
-	}
-	os.Remove(d.Screenshots[0]) // originals may move; the draft copy is used
-	if fi, err := os.Stat(s.Draft.Screenshots[0]); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatal("not copied 0600", err)
-	}
-	f = newFake()
-	f.out["api comments"] = "<!-- bluefin-report-screenshots: " + d.ReportID + " -->\n"
-	if _, err := Resume(context.Background(), f.exec, dir, d.ReportID); err != nil || f.count("issue artifact") != 0 || f.count("issue comment") != 0 {
-		t.Fatal(err, f.calls)
-	}
-	if p, _ := Pending(dir); len(p) != 0 {
-		t.Fatal(p)
-	}
-}
-
-func TestResumeRefusesDraftEditedOnDisk(t *testing.T) {
-	for _, edit := range []string{"body", "screenshot"} {
-		f, dir := newFake(), t.TempDir()
-		d := draft
-		d.ReportID = NewReportID()
-		d.Screenshots = shots(t, 1, ".gif", 10)
-		f.fail["issue comment"] = true // leave an unfinished draft
-		Submit(context.Background(), f.exec, dir, d)
-		state := filepath.Join(dir, d.ReportID, "state.json")
-		s, _ := load(state)
-		if edit == "body" {
-			s.Draft.Body += " edited"
-			b, _ := json.Marshal(s)
-			os.WriteFile(state, b, 0o600)
-		} else {
-			os.WriteFile(s.Draft.Screenshots[0], []byte("other image"), 0o600)
-		}
-		before, _ := os.ReadFile(state)
-		f = newFake()
-		if _, err := Resume(context.Background(), f.exec, dir, d.ReportID); !errors.Is(err, ErrDraftChanged) || len(f.calls) != 0 {
-			t.Fatalf("%s: err=%v calls=%v", edit, err, f.calls)
-		}
-		if after, _ := os.ReadFile(state); !bytes.Equal(before, after) {
-			t.Fatalf("%s: edited draft was overwritten", edit)
-		}
+	if after, _ := os.ReadFile(state); !bytes.Equal(before, after) {
+		t.Fatalf("edited draft was overwritten")
 	}
 }
 
@@ -1032,39 +818,10 @@ func TestPendingListsReadableDraftsBesideCorruptOne(t *testing.T) {
 	}
 }
 
-func TestScreenshotsConfirm(t *testing.T) {
-	f, dir := newFake(), t.TempDir()
-	d := Draft{Mode: Confirm, Repo: "projectbluefin/dakota", Body: "b", IssueRef: "3", Screenshots: shots(t, 1, ".jpg", 10)}
-	if _, err := Submit(context.Background(), f.exec, dir, d); err != nil {
-		t.Fatal(err)
-	}
-	last := f.calls[len(f.calls)-1]
-	if f.count("issue artifact") != 0 || f.count("issue comment") != 1 ||
-		!strings.Contains(last, "--attach ") || !strings.HasSuffix(last, "-- 3") ||
-		strings.Contains(f.in("issue comment"), "bluefin-report-screenshots") {
-		t.Fatal(f.calls)
-	}
-}
-
-func TestScreenshotLimits(t *testing.T) {
-	for name, ps := range map[string][]string{
-		"count": shots(t, 11, ".png", 1),
-		"size":  shots(t, 1, ".png", MaxScreenshotBytes+1),
-		"ext":   shots(t, 1, ".exe", 1),
-	} {
-		f := newFake()
-		d := draft
-		d.Screenshots = ps
-		if _, err := Submit(context.Background(), f.exec, t.TempDir(), d); err == nil || len(f.calls) != 0 {
-			t.Errorf("%s: err=%v calls=%v", name, err, f.calls)
-		}
-	}
-}
-
 func TestUnfinishedDraftIsNeverPublished(t *testing.T) {
 	dir := t.TempDir()
 	d := Draft{ReportID: "r1", Repo: "projectbluefin/dakota", Title: "T", Body: "half", Steps: "s"}
-	if _, err := SaveUnfinished(dir, d); err != nil {
+	if err := SaveUnfinished(dir, d); err != nil {
 		t.Fatal(err)
 	}
 	f := &fake{}
@@ -1091,44 +848,10 @@ func TestSaveUnfinishedKeepsReviewedReport(t *testing.T) {
 	if err := save(dir, s); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SaveUnfinished(dir, Draft{ReportID: "r2", Repo: "projectbluefin/dakota", Body: "x"}); err == nil {
+	if err := SaveUnfinished(dir, Draft{ReportID: "r2", Repo: "projectbluefin/dakota", Body: "x"}); err == nil {
 		t.Fatal("SaveUnfinished overwrote a reviewed report")
 	}
-	if _, err := SaveUnfinished(dir, Draft{ReportID: "../x"}); err == nil {
+	if err := SaveUnfinished(dir, Draft{ReportID: "../x"}); err == nil {
 		t.Fatal("SaveUnfinished accepted a bad id")
-	}
-}
-
-func TestSaveUnfinishedKeepsEarlierScreenshot(t *testing.T) {
-	dir := t.TempDir()
-	first := shots(t, 1, ".png", 10)[0]
-	d := Draft{ReportID: "r3", Repo: "projectbluefin/dakota", Screenshots: []string{first}}
-	saved, err := SaveUnfinished(dir, d)
-	if err != nil || len(saved) != 1 {
-		t.Fatalf("saved = %v, %v", saved, err)
-	}
-	kept, err := os.ReadFile(saved[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	second := filepath.Join(t.TempDir(), filepath.Base(first)) // same upload name, other picture
-	var b bytes.Buffer
-	png.Encode(&b, image.NewGray(image.Rect(0, 0, 2, 2)))
-	if err := os.WriteFile(second, b.Bytes(), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	d.Screenshots = []string{saved[0], second}
-	again, err := SaveUnfinished(dir, d)
-	if err != nil || len(again) != 2 || again[0] != saved[0] || again[1] == again[0] {
-		t.Fatalf("again = %v, %v", again, err)
-	}
-	if got, _ := os.ReadFile(again[0]); !bytes.Equal(got, kept) {
-		t.Fatal("re-saving overwrote the kept screenshot copy")
-	}
-	if err := os.Remove(again[0]); err != nil { // e.g. the draft was discarded meanwhile
-		t.Fatal(err)
-	}
-	if last, err := SaveUnfinished(dir, Draft{ReportID: "r3", Screenshots: again}); err != nil || !slices.Equal(last, again[1:]) {
-		t.Fatalf("missing copy kept: %v, %v", last, err)
 	}
 }

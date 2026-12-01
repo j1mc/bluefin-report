@@ -177,7 +177,6 @@ func TestNeverUsesArtifacts(t *testing.T) {
 	f, dir := newFake(), t.TempDir()
 	d := draft
 	d.ReportID = NewReportID()
-	d.Screenshots = shots(t, 1, ".png", 10)
 	r, err := Submit(context.Background(), f.exec, dir, d)
 	if err != nil || r.IssueURL == "" || r.GistURL != "https://gist.github.com/abc" {
 		t.Fatalf("err=%v r=%+v", err, r)
@@ -185,10 +184,7 @@ func TestNeverUsesArtifacts(t *testing.T) {
 	if p, err := Pending(dir); err != nil || len(p) != 0 {
 		t.Fatalf("pending=%v err=%v", p, err)
 	}
-	if f.count("issue artifact") != 0 || f.count("gist create --public") != 1 {
-		t.Fatalf("unexpected artifact/gist call: %v", f.calls)
-	}
-	if f.count("issue comment") != 1 || !strings.Contains(f.calls[len(f.calls)-1], "--attach") {
-		t.Fatalf("expected 1 comment linking gist and attaching screenshot, got %v", f.calls)
+	if f.count("issue artifact") != 0 || f.count("gist create --public") != 1 || f.count("issue comment") != 1 {
+		t.Fatalf("unexpected calls: %v", f.calls)
 	}
 }
